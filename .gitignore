@@ -4,3 +4,5 @@
 *.json
 .env
 .vscode/
+.venv/
+.pytest_cache/
