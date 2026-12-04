@@ -132,6 +132,13 @@ def run_agentic_rag(user_query: str, max_steps: int = 6) -> dict:
                     "input": tool_input,
                     "latency_ms": step_ms
                 }
+                if tool_name == "retrieve_documents" and isinstance(output_payload, list):
+                    trace_entry["sources"] = [
+                        {"source": hit["source"], "chunk_index": hit["chunk_index"], "score": hit["score"]}
+                        for hit in output_payload
+                    ]
+                elif isinstance(output_payload, dict):
+                    trace_entry["result"] = output_payload
                 execution_trace.append(trace_entry)
                 print(json.dumps({"event": "agent_tool_execution", **trace_entry}))
 

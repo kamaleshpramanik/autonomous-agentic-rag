@@ -13,6 +13,7 @@ EMBED_MODEL_ID = os.environ.get("EMBED_MODEL_ID", "amazon.titan-embed-text-v2:0"
 BACKGROUND_WORKER_FN = os.environ.get("BACKGROUND_WORKER_FUNCTION_NAME", "BackgroundWorkflowLambda")
 
 _VECTOR_CACHE = None
+_VECTOR_CACHE_ETAG = None
 
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
@@ -25,11 +26,22 @@ def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
 
 
 def _load_vectors() -> list[dict]:
-    global _VECTOR_CACHE
+    """Load the S3 vector index, reusing the warm-container cache until the index changes.
+
+    A cheap HEAD request compares the ETag so documents uploaded after the
+    container warmed up become searchable without waiting for a cold start.
+    """
+    global _VECTOR_CACHE, _VECTOR_CACHE_ETAG
     if _VECTOR_CACHE is not None:
-        return _VECTOR_CACHE
+        try:
+            etag = s3.head_object(Bucket=BUCKET_NAME, Key=INDEX_KEY).get("ETag")
+            if etag == _VECTOR_CACHE_ETAG:
+                return _VECTOR_CACHE
+        except Exception:
+            return _VECTOR_CACHE
     obj = s3.get_object(Bucket=BUCKET_NAME, Key=INDEX_KEY)
     _VECTOR_CACHE = json.loads(obj["Body"].read().decode("utf-8"))
+    _VECTOR_CACHE_ETAG = obj.get("ETag")
     return _VECTOR_CACHE
 
 

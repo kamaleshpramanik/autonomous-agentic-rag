@@ -111,6 +111,26 @@ aws s3 ls "s3://<your-bucket-name>/workflow-audits/" --recursive --region ap-sou
 aws logs tail /aws/lambda/AgentOrchestratorLambda --since 15m --region ap-south-1 --format short
 ```
 
+## Demo Console (web interface)
+
+A local web console replaces the PowerShell commands for demos. It has three tabs:
+
+* **Ask the agent**: submit an incident or question and see the answer, the severity badge, the source documents with retrieval scores, and the step-by-step tool trace.
+* **Knowledge base**: upload `.md` / `.txt` policy documents into `raw-docs/`, watch `IngestionWorkerLambda` index them, and see chunk counts per document.
+* **Audit trail & logs**: browse `workflow-audits/` records (filter by severity and workflow) and the CloudWatch logs of all three Lambdas, with cold starts, durations and errors.
+
+It runs on your laptop with the AWS credentials you already use for the CLI, so no keys reach the browser, nothing new is deployed, and the server only listens on `localhost`.
+
+```powershell
+# from the repository folder
+.\start_console.ps1 -ApiUrl "https://<your-api-id>.execute-api.ap-south-1.amazonaws.com"
+# opens http://localhost:8501
+```
+
+To host it for free so an interviewer can open it with a link and a password, follow [docs/DEPLOY_STREAMLIT_CLOUD.md](docs/DEPLOY_STREAMLIT_CLOUD.md).
+
+Leave out `-ApiUrl` to run the agent in-process instead (the same code as `local_test/run_local_agent.py`). The first run creates `.venv` and installs `webapp/requirements.txt`. Tests for the console's AWS layer run against moto: `pip install -r webapp/requirements-dev.txt; python -m pytest tests`.
+
 ---
 
 ## Documentation
