@@ -39,7 +39,8 @@ TOOL_CONFIG = {
                 "name": "execute_background_workflow",
                 "description": (
                     "Trigger an asynchronous background workflow after retrieving relevant runbook "
-                    "and SLA/policy details."
+                    "and SLA/policy details. Call this at most once per user request, with one "
+                    "complete summary; repeat calls are ignored."
                 ),
                 "inputSchema": {
                     "json": {
@@ -71,13 +72,19 @@ SYSTEM_PROMPT = (
     "Use retrieve_documents to gather facts from private knowledge repositories before answering. "
     "If a policy or SLA applies, perform a separate retrieval query for policy rules. "
     "When a user explicitly requests logging, auditing, or executing a workflow after gathering facts, "
-    "call execute_background_workflow. Cite source document names in your final answer."
+    "call execute_background_workflow exactly once, with a single combined summary, and never "
+    "call it again for the same request. Cite source document names in your final answer."
 )
+
+# One request may dispatch at most this many background workflows. Models sometimes
+# emit the same tool call twice in one turn, which would write duplicate audit records.
+MAX_WORKFLOWS_PER_REQUEST = 1
 
 
 def run_agentic_rag(user_query: str, max_steps: int = 6) -> dict:
     messages = [{"role": "user", "content": [{"text": user_query}]}]
     execution_trace = []
+    workflows_dispatched = 0
 
     for step in range(1, max_steps + 1):
         step_start = time.time()
@@ -117,11 +124,20 @@ def run_agentic_rag(user_query: str, max_steps: int = 6) -> dict:
                 if tool_name == "retrieve_documents":
                     output_payload = retrieve_documents(tool_input["search_query"])
                 elif tool_name == "execute_background_workflow":
-                    output_payload = execute_background_workflow(
-                        workflow_type=tool_input["workflow_type"],
-                        severity=tool_input.get("severity", "P2"),
-                        summary=tool_input["summary"]
-                    )
+                    if workflows_dispatched >= MAX_WORKFLOWS_PER_REQUEST:
+                        output_payload = {
+                            "status": "skipped_duplicate",
+                            "workflow_type": tool_input.get("workflow_type"),
+                            "message": "A workflow was already triggered for this request; "
+                                       "this call was not executed."
+                        }
+                    else:
+                        workflows_dispatched += 1
+                        output_payload = execute_background_workflow(
+                            workflow_type=tool_input["workflow_type"],
+                            severity=tool_input.get("severity", "P2"),
+                            summary=tool_input["summary"]
+                        )
                 else:
                     output_payload = {"error": f"Unknown tool: {tool_name}"}
 
