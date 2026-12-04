@@ -5,8 +5,6 @@ gatherUsageStats = false
 toolbarMode = "minimal"
 
 [server]
-# Only this computer can open the console. It acts with your AWS credentials.
-address = "localhost"
 maxUploadSize = 2
 
 [theme]

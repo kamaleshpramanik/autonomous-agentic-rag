@@ -1,0 +1,40 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListDemoPrefixes",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::kamalesh-agentic-rag-kb-992382391792-mumbai",
+      "Condition": {
+        "StringLike": { "s3:prefix": ["raw-docs/*", "workflow-audits/*", "index/*"] }
+      }
+    },
+    {
+      "Sid": "ReadDocsAuditsAndIndex",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::kamalesh-agentic-rag-kb-992382391792-mumbai/raw-docs/*",
+        "arn:aws:s3:::kamalesh-agentic-rag-kb-992382391792-mumbai/workflow-audits/*",
+        "arn:aws:s3:::kamalesh-agentic-rag-kb-992382391792-mumbai/index/vectors.json"
+      ]
+    },
+    {
+      "Sid": "UploadPolicyDocsOnly",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::kamalesh-agentic-rag-kb-992382391792-mumbai/raw-docs/*"
+    },
+    {
+      "Sid": "ReadLambdaLogs",
+      "Effect": "Allow",
+      "Action": "logs:FilterLogEvents",
+      "Resource": [
+        "arn:aws:logs:ap-south-1:992382391792:log-group:/aws/lambda/AgentOrchestratorLambda:*",
+        "arn:aws:logs:ap-south-1:992382391792:log-group:/aws/lambda/IngestionWorkerLambda:*",
+        "arn:aws:logs:ap-south-1:992382391792:log-group:/aws/lambda/BackgroundWorkflowLambda:*"
+      ]
+    }
+  ]
+}

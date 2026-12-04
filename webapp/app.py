@@ -3,12 +3,15 @@
 Run from the repository root:
     streamlit run webapp/app.py
 
-AWS access uses the credentials already configured on this machine
-(``aws configure`` / AWS_PROFILE); nothing secret is sent to the browser.
+Locally, AWS access uses the credentials already configured on this machine
+(``aws configure`` / AWS_PROFILE). On Streamlit Community Cloud it uses the
+app's secrets (see docs/DEPLOY_STREAMLIT_CLOUD.md). Either way, nothing
+secret is sent to the browser.
 """
 
 from __future__ import annotations
 
+import hmac
 import os
 import sys
 import time
@@ -65,20 +68,69 @@ st.markdown(
 )
 
 
+# ----------------------------------------------------------- secrets & access
+SECRET_KEYS = (
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "BUCKET_NAME", "API_URL",
+    "DEMO_PASSWORD", "MAX_QUERIES_PER_SESSION", "ALLOW_UPLOADS",
+)
+
+
+def load_secrets_into_env() -> None:
+    """Copy Streamlit secrets (hosted deployments) into the environment so boto3 and Settings see them."""
+    try:
+        for key in SECRET_KEYS:
+            if key in st.secrets and not os.environ.get(key):
+                os.environ[key] = str(st.secrets[key])
+    except Exception:  # noqa: BLE001 - no secrets.toml when running locally
+        pass
+
+
+load_secrets_into_env()
+DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD", "")
+HOSTED = bool(DEMO_PASSWORD)  # a password means the app is shared, so settings are locked
+MAX_QUERIES = int(os.environ.get("MAX_QUERIES_PER_SESSION", "0") or 0)
+ALLOW_UPLOADS = os.environ.get("ALLOW_UPLOADS", "true").lower() not in ("0", "false", "no")
+
+
+def password_gate() -> None:
+    if not DEMO_PASSWORD or st.session_state.get("authenticated"):
+        return
+    _, mid, _ = st.columns([1, 2, 1])
+    with mid:
+        st.markdown("### 🛰️ Agentic RAG Operations Console")
+        st.caption("This demo is password protected.")
+        with st.form("login"):
+            pw = st.text_input("Password", type="password")
+            if st.form_submit_button("Enter", type="primary"):
+                if hmac.compare_digest(pw.encode(), DEMO_PASSWORD.encode()):
+                    st.session_state["authenticated"] = True
+                    st.rerun()
+                st.error("Wrong password.")
+    st.stop()
+
+
+password_gate()
+
 # --------------------------------------------------------------------- sidebar
 env = Settings.from_env()
 with st.sidebar:
     st.header("Connection")
-    bucket = st.text_input("S3 bucket", env.bucket or DEFAULT_BUCKET)
-    region = st.text_input("AWS region", env.region)
-    api_url = st.text_input("API Gateway URL (optional)", env.api_url, placeholder="https://xxxx.execute-api...")
-    mode_label = st.radio(
-        "Run queries through",
-        ["Deployed API Gateway", "This computer (local agent)"],
-        index=0 if api_url else 1,
-        help="Deployed API calls your live Lambda. Local runs the same agent code here with your AWS credentials.",
-    )
-    mode = "api" if mode_label.startswith("Deployed") else "local"
+    if HOSTED:
+        bucket, region, api_url = env.bucket or DEFAULT_BUCKET, env.region, env.api_url
+        st.markdown(f"**Bucket** `{bucket}`  \n**Region** `{region}`")
+        mode = "api" if api_url else "local"
+        st.markdown(f"**Queries run through** {'API Gateway' if api_url else 'the agent inside this app'}")
+    else:
+        bucket = st.text_input("S3 bucket", env.bucket or DEFAULT_BUCKET)
+        region = st.text_input("AWS region", env.region)
+        api_url = st.text_input("API Gateway URL (optional)", env.api_url, placeholder="https://xxxx.execute-api...")
+        mode_label = st.radio(
+            "Run queries through",
+            ["Deployed API Gateway", "This computer (local agent)"],
+            index=0 if api_url else 1,
+            help="Deployed API calls your live Lambda. Local runs the same agent code here with your AWS credentials.",
+        )
+        mode = "api" if mode_label.startswith("Deployed") else "local"
 
 
 @st.cache_resource(show_spinner=False)
@@ -101,11 +153,14 @@ with st.sidebar:
         st.success(f"AWS connected · account …{ident['account'][-4:]}")
     except Exception as exc:  # noqa: BLE001
         st.error(f"AWS credentials not found or invalid.\n\n{exc}")
-        st.caption("Run `aws configure` (or set AWS_PROFILE) in the terminal that starts this app.")
+        st.caption("Hosted: check the app's secrets. Local: run `aws configure` (or set AWS_PROFILE) first.")
     if mode == "api" and not api_url:
         st.warning("Set the API Gateway URL, or switch to local mode.")
     st.divider()
-    st.caption("Credentials stay on this machine. The browser only talks to this app.")
+    st.caption("AWS credentials stay on the server running this app. The browser never sees them.")
+    if HOSTED and st.button("Log out"):
+        st.session_state.clear()
+        st.rerun()
 
 st.markdown(
     """
@@ -142,9 +197,11 @@ with tab_ask:
         height=110,
         placeholder="Describe an incident, or ask about a policy...",
     )
-    run = st.button("Run agent", type="primary", disabled=not query.strip())
+    limit_hit = bool(MAX_QUERIES) and st.session_state.get("query_count", 0) >= MAX_QUERIES
+    run = st.button("Run agent", type="primary", disabled=not query.strip() or limit_hit)
 
     if run:
+        st.session_state["query_count"] = st.session_state.get("query_count", 0) + 1
         with st.status("Agent is planning, retrieving and acting…", expanded=False) as status:
             try:
                 result = backend.ask(query.strip(), mode)
@@ -155,6 +212,9 @@ with tab_ask:
                 st.session_state["last_error"] = str(exc)
                 st.session_state.pop("last_result", None)
                 status.update(label="Agent call failed", state="error")
+
+    if MAX_QUERIES and st.session_state.get("query_count", 0) >= MAX_QUERIES:
+        st.info("This demo session has used all its queries. Open the link in a new tab to start again.")
 
     if err := st.session_state.get("last_error"):
         st.error(err)
@@ -264,9 +324,11 @@ with tab_kb:
             "Upload `.md` or `.txt` files. They go to `raw-docs/` in S3, which triggers "
             "IngestionWorkerLambda to chunk, embed and add them to the vector index."
         )
+        if not ALLOW_UPLOADS:
+            st.info("Uploads are turned off for this demo.")
         files = st.file_uploader("Documents", type=["md", "txt"], accept_multiple_files=True,
-                                 label_visibility="collapsed")
-        if st.button("Upload and index", type="primary", disabled=not files):
+                                 label_visibility="collapsed", disabled=not ALLOW_UPLOADS)
+        if st.button("Upload and index", type="primary", disabled=not files or not ALLOW_UPLOADS):
             # One file at a time: IngestionWorkerLambda rewrites the whole index, so
             # parallel triggers could overwrite each other's chunks.
             not_indexed = []

@@ -24,4 +24,5 @@ if (-not (Test-Path ".venv")) {
 $env:API_URL = $ApiUrl
 $env:BUCKET_NAME = $Bucket
 $env:AWS_REGION = $Region
-.\.venv\Scripts\python -m streamlit run webapp\app.py
+# --server.address localhost: only this computer can open the console.
+.\.venv\Scripts\python -m streamlit run webapp\app.py --server.address localhost

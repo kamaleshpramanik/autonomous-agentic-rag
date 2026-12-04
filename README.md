@@ -127,6 +127,8 @@ It runs on your laptop with the AWS credentials you already use for the CLI, so 
 # opens http://localhost:8501
 ```
 
+To host it for free so an interviewer can open it with a link and a password, follow [docs/DEPLOY_STREAMLIT_CLOUD.md](docs/DEPLOY_STREAMLIT_CLOUD.md).
+
 Leave out `-ApiUrl` to run the agent in-process instead (the same code as `local_test/run_local_agent.py`). The first run creates `.venv` and installs `webapp/requirements.txt`. Tests for the console's AWS layer run against moto: `pip install -r webapp/requirements-dev.txt; python -m pytest tests`.
 
 ---
