@@ -17,8 +17,10 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import boto3
 
@@ -27,6 +29,7 @@ DOCS_PREFIX = "raw-docs/"
 AUDIT_PREFIX = "workflow-audits/"
 ALLOWED_DOC_EXTENSIONS = (".md", ".txt")
 MAX_DOC_BYTES = 2 * 1024 * 1024
+DEFAULT_DISPLAY_TIMEZONE = "Asia/Kolkata"
 
 DEFAULT_FUNCTIONS = {
     "Agent orchestrator": "AgentOrchestratorLambda",
@@ -295,9 +298,29 @@ def extract_sources(result: dict) -> list[dict]:
     return [{"source": k, "score": v} for k, v in sorted(best.items(), key=lambda kv: -(kv[1] or 0))]
 
 
+def extract_severity(result: dict) -> dict | None:
+    """The severity the agent assigned: from the SLA rule check, else from a triggered workflow."""
+    for step in reversed(result.get("trace", [])):
+        if step.get("tool") == "classify_incident_severity" and (step.get("result") or {}).get("severity"):
+            return {"severity": step["result"]["severity"], "rule": step["result"].get("rule", "")}
+    for step in reversed(result.get("trace", [])):
+        if step.get("tool") == "execute_background_workflow" and step.get("input", {}).get("severity"):
+            return {"severity": step["input"]["severity"], "rule": ""}
+    return None
+
+
+def display_timezone(name: str | None) -> tzinfo:
+    """Time zone for showing times in the console. Defaults to India (IST); falls back to UTC if unknown."""
+    try:
+        return ZoneInfo(name or DEFAULT_DISPLAY_TIMEZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        return timezone.utc
+
+
 def extract_workflows(result: dict) -> list[dict]:
     return [
         {**step.get("input", {}), "status": (step.get("result") or {}).get("status", "dispatched")}
         for step in result.get("trace", [])
         if step.get("tool") == "execute_background_workflow"
+        and (step.get("result") or {}).get("status") not in ("skipped_duplicate", "rejected")
     ]

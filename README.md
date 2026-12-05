@@ -56,6 +56,7 @@ autonomous-agentic-rag/
 │   ├── agent_orchestrator/
 │   │   ├── agent_loop.py       # Bedrock Converse multi-step tool-use loop & output sanitization
 │   │   ├── handler.py          # API Gateway Lambda proxy entrypoint
+│   │   ├── severity.py         # Deterministic SLA severity rules (mirrors sla_policy.md)
 │   │   └── tools.py            # Cosine similarity retrieval & async background Lambda invocation
 │   ├── background_worker/
 │   │   └── handler.py          # Asynchronous audit record generator writing to S3
@@ -79,7 +80,8 @@ autonomous-agentic-rag/
 * **Zero-Bloat Cold-Start Optimization:** Built strictly with Python 3.13 standard libraries (`math`, `json`, `re`, `urllib`) and AWS's native `boto3` SDK—keeping zipped packages under **2 KB**, Lambda init durations around **380–500 ms**, and peak memory under **97 MB** (running on the 128 MB tier).
 * **Cost-Optimized Serverless Vector Search:** Eliminates fixed managed vector database cluster costs ($0 idle cost) by storing dense embeddings in S3 (`index/vectors.json`) and performing sub-second in-memory cosine similarity inside Lambda.
 * **Non-Blocking Async Decoupling:** Separates user-facing response generation from downstream administrative workflows using `InvocationType='Event'`, reducing API latency and isolating audit failures from the user path.
-* **Agent Guardrails & Structured Observability:** Enforces bounded iteration limits (`max_steps=6`), strips internal model reasoning tags via regex, and emits structured JSON telemetry to CloudWatch Logs.
+* **Deterministic Severity:** The model only extracts incident facts (outage? DB pool usage? duration?) through a `classify_incident_severity` tool; plain Python rules from `sla_policy.md` decide P1/P2, so the same incident always gets the same rating, and the workflow is forced to use that severity.
+* **Agent Guardrails & Structured Observability:** Enforces bounded iteration limits (`max_steps=8`), at most one background workflow per request, strips internal model reasoning tags via regex, and emits structured JSON telemetry to CloudWatch Logs.
 
 ---
 

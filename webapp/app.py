@@ -15,6 +15,7 @@ import hmac
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,8 @@ from backend import (  # noqa: E402
     DOCS_PREFIX,
     Backend,
     Settings,
+    display_timezone,
+    extract_severity,
     extract_sources,
     extract_workflows,
 )
@@ -71,7 +74,7 @@ st.markdown(
 # ----------------------------------------------------------- secrets & access
 SECRET_KEYS = (
     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "BUCKET_NAME", "API_URL",
-    "DEMO_PASSWORD", "MAX_QUERIES_PER_SESSION", "ALLOW_UPLOADS",
+    "DEMO_PASSWORD", "MAX_QUERIES_PER_SESSION", "ALLOW_UPLOADS", "DISPLAY_TIMEZONE",
 )
 
 
@@ -90,6 +93,13 @@ DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD", "")
 HOSTED = bool(DEMO_PASSWORD)  # a password means the app is shared, so settings are locked
 MAX_QUERIES = int(os.environ.get("MAX_QUERIES_PER_SESSION", "0") or 0)
 ALLOW_UPLOADS = os.environ.get("ALLOW_UPLOADS", "true").lower() not in ("0", "false", "no")
+DISPLAY_TZ = display_timezone(os.environ.get("DISPLAY_TIMEZONE"))
+TZ_LABEL = datetime.now(DISPLAY_TZ).strftime("%Z") or "UTC"  # e.g. "IST"
+
+
+def local_time(dt: datetime, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
+    """Format a UTC timestamp in the console's display time zone (India by default)."""
+    return dt.astimezone(DISPLAY_TZ).strftime(fmt)
 
 
 def password_gate() -> None:
@@ -222,7 +232,8 @@ with tab_ask:
     if result := st.session_state.get("last_result"):
         workflows = extract_workflows(result)
         sources = extract_sources(result)
-        severity = workflows[-1].get("severity") if workflows else None
+        assigned = extract_severity(result)
+        severity = assigned["severity"] if assigned else None
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Total latency", f"{result.get('total_latency_ms', 0) / 1000:.1f} s")
@@ -239,8 +250,10 @@ with tab_ask:
             st.subheader("Severity")
             if severity:
                 st.markdown(severity_badge(severity), unsafe_allow_html=True)
+                if assigned.get("rule"):
+                    st.caption(f"Rule applied: {assigned['rule']}")
             else:
-                st.markdown('<span class="muted">No workflow triggered, so no severity was assigned.</span>',
+                st.markdown('<span class="muted">No incident was classified, so no severity was assigned.</span>',
                             unsafe_allow_html=True)
             if workflows:
                 for wf in workflows:
@@ -265,9 +278,15 @@ with tab_ask:
 
         st.subheader("Tool trace")
         for step in result.get("trace", []):
-            icon = "🔎" if step["tool"] == "retrieve_documents" else "⚙️"
+            icon = {"retrieve_documents": "🔎", "classify_incident_severity": "⚖️"}.get(step["tool"], "⚙️")
             inp = step.get("input", {})
-            detail = inp.get("search_query") or f"{inp.get('workflow_type')} · {inp.get('severity')}"
+            res = step.get("result") or {}
+            if step["tool"] == "classify_incident_severity":
+                detail = f"{res.get('severity')} · {res.get('rule', '')}"
+            else:
+                detail = inp.get("search_query") or f"{inp.get('workflow_type')} · {inp.get('severity')}"
+                if res.get("status") in ("skipped_duplicate", "rejected"):
+                    detail += f" · {res['status']}"
             hits = ", ".join(
                 f"{h['source'].removeprefix(DOCS_PREFIX)}#{h['chunk_index']} ({h['score']:.2f})"
                 for h in step.get("sources", [])
@@ -377,7 +396,7 @@ with tab_kb:
             k1, k2, k3 = st.columns(3)
             k1.metric("Documents", len(docs))
             k2.metric("Vector chunks", stats["total"])
-            k3.metric("Index updated", stats["updated"].strftime("%d %b, %H:%M") if stats["updated"] else "never")
+            k3.metric("Index updated", local_time(stats["updated"], "%d %b, %H:%M") if stats["updated"] else "never")
             if docs:
                 df = pd.DataFrame([
                     {
@@ -385,7 +404,7 @@ with tab_kb:
                         "Chunks": stats["chunks"].get(d["key"], 0),
                         "Status": "✅ indexed" if stats["chunks"].get(d["key"]) else "⏳ not indexed",
                         "Size (KB)": d["size_kb"],
-                        "Uploaded (UTC)": d["uploaded"].strftime("%Y-%m-%d %H:%M"),
+                        f"Uploaded ({TZ_LABEL})": local_time(d["uploaded"], "%Y-%m-%d %H:%M"),
                     }
                     for d in docs
                 ])
@@ -434,10 +453,10 @@ with tab_audit:
             c1, c2, c3 = st.columns(3)
             c1.metric("Audit records", len(rows))
             c2.metric("P1 incidents", sum(1 for a in rows if str(a.get("severity", "")).upper().startswith("P1")))
-            c3.metric("Latest", rows[0]["_time"].strftime("%d %b, %H:%M UTC") if rows else "–")
+            c3.metric("Latest", local_time(rows[0]["_time"], f"%d %b, %H:%M {TZ_LABEL}") if rows else "–")
             df = pd.DataFrame([
                 {
-                    "Time (UTC)": a["_time"].strftime("%Y-%m-%d %H:%M:%S"),
+                    f"Time ({TZ_LABEL})": local_time(a["_time"]),
                     "Severity": a.get("severity"),
                     "Workflow": a.get("workflow_type"),
                     "Status": a.get("status"),
@@ -483,7 +502,7 @@ with tab_audit:
             c3.metric("Errors", errors)
             df = pd.DataFrame([
                 {
-                    "Time (UTC)": r["time"].strftime("%Y-%m-%d %H:%M:%S"),
+                    f"Time ({TZ_LABEL})": local_time(r["time"]),
                     "Type": {"app": "📊 app", "platform": "⚙️ lambda", "error": "🛑 error"}.get(r["kind"], r["kind"]),
                     "Event": r["event"],
                     "Details": r["details"],
