@@ -3,6 +3,7 @@ import os
 import re
 import time
 import boto3
+from severity import classify_severity
 from tools import execute_background_workflow, retrieve_documents
 
 bedrock = boto3.client("bedrock-runtime")
@@ -36,6 +37,48 @@ TOOL_CONFIG = {
         },
         {
             "toolSpec": {
+                "name": "classify_incident_severity",
+                "description": (
+                    "Assign the incident severity (P1 or P2) using the company SLA policy rules. "
+                    "Always call this before stating any severity or triggering a workflow. "
+                    "Report only facts stated in the user's description; the rules decide the severity."
+                ),
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "core_service_outage": {
+                                "type": "boolean",
+                                "description": (
+                                    "True only if a core customer-facing API or service is down or failing "
+                                    "requests (for example HTTP 5xx errors, checkout or payments failing). "
+                                    "False if it is only slow or degraded: high latency, cache eviction, "
+                                    "disk, CPU or memory pressure alone are false."
+                                )
+                            },
+                            "db_connection_usage_pct": {
+                                "type": "number",
+                                "description": (
+                                    "Database connection pool usage in percent, if stated. Use 100 if the "
+                                    "pool is reported exhausted or out of connection slots. Omit if not mentioned."
+                                )
+                            },
+                            "duration_minutes": {
+                                "type": "number",
+                                "description": "How long the problem has lasted, in minutes, if stated. Omit if unknown."
+                            },
+                            "evidence": {
+                                "type": "string",
+                                "description": "One sentence quoting the facts from the user's description used above."
+                            }
+                        },
+                        "required": ["core_service_outage", "evidence"]
+                    }
+                }
+            }
+        },
+        {
+            "toolSpec": {
                 "name": "execute_background_workflow",
                 "description": (
                     "Trigger an asynchronous background workflow after retrieving relevant runbook "
@@ -52,7 +95,7 @@ TOOL_CONFIG = {
                             },
                             "severity": {
                                 "type": "string",
-                                "description": "Incident severity level, e.g., P1 or P2"
+                                "description": "The severity returned by classify_incident_severity (P1 or P2)"
                             },
                             "summary": {
                                 "type": "string",
@@ -71,6 +114,9 @@ SYSTEM_PROMPT = (
     "You are an autonomous enterprise operations agent. "
     "Use retrieve_documents to gather facts from private knowledge repositories before answering. "
     "If a policy or SLA applies, perform a separate retrieval query for policy rules. "
+    "Never decide severity yourself: when an incident is described, call classify_incident_severity "
+    "with the facts from the user's description, and use exactly the severity it returns in your "
+    "answer and in any workflow. "
     "When a user explicitly requests logging, auditing, or executing a workflow after gathering facts, "
     "call execute_background_workflow exactly once, with a single combined summary, and never "
     "call it again for the same request. Cite source document names in your final answer."
@@ -80,11 +126,15 @@ SYSTEM_PROMPT = (
 # emit the same tool call twice in one turn, which would write duplicate audit records.
 MAX_WORKFLOWS_PER_REQUEST = 1
 
+# temperature 0 makes the model's choices as repeatable as possible.
+INFERENCE_CONFIG = {"temperature": 0, "maxTokens": 1024}
 
-def run_agentic_rag(user_query: str, max_steps: int = 6) -> dict:
+
+def run_agentic_rag(user_query: str, max_steps: int = 8) -> dict:
     messages = [{"role": "user", "content": [{"text": user_query}]}]
     execution_trace = []
     workflows_dispatched = 0
+    assigned_severity = None
 
     for step in range(1, max_steps + 1):
         step_start = time.time()
@@ -93,7 +143,7 @@ def run_agentic_rag(user_query: str, max_steps: int = 6) -> dict:
             messages=messages,
             system=[{"text": SYSTEM_PROMPT}],
             toolConfig=TOOL_CONFIG,
-            inferenceConfig={"temperature": 0.1, "maxTokens": 1024}
+            inferenceConfig=INFERENCE_CONFIG
         )
 
         assistant_msg = response["output"]["message"]
@@ -123,8 +173,21 @@ def run_agentic_rag(user_query: str, max_steps: int = 6) -> dict:
 
                 if tool_name == "retrieve_documents":
                     output_payload = retrieve_documents(tool_input["search_query"])
+                elif tool_name == "classify_incident_severity":
+                    output_payload = classify_severity(
+                        core_service_outage=tool_input.get("core_service_outage"),
+                        db_connection_usage_pct=tool_input.get("db_connection_usage_pct"),
+                        duration_minutes=tool_input.get("duration_minutes"),
+                    )
+                    assigned_severity = output_payload["severity"]
                 elif tool_name == "execute_background_workflow":
-                    if workflows_dispatched >= MAX_WORKFLOWS_PER_REQUEST:
+                    if assigned_severity is None:
+                        output_payload = {
+                            "status": "rejected",
+                            "message": "Call classify_incident_severity first, then trigger the "
+                                       "workflow with the severity it returns."
+                        }
+                    elif workflows_dispatched >= MAX_WORKFLOWS_PER_REQUEST:
                         output_payload = {
                             "status": "skipped_duplicate",
                             "workflow_type": tool_input.get("workflow_type"),
@@ -133,9 +196,13 @@ def run_agentic_rag(user_query: str, max_steps: int = 6) -> dict:
                         }
                     else:
                         workflows_dispatched += 1
+                        # The rule-based severity always wins over what the model typed.
+                        if tool_input.get("severity") != assigned_severity:
+                            tool_input = {**tool_input, "severity": assigned_severity,
+                                          "severity_requested": tool_input.get("severity")}
                         output_payload = execute_background_workflow(
                             workflow_type=tool_input["workflow_type"],
-                            severity=tool_input.get("severity", "P2"),
+                            severity=assigned_severity,
                             summary=tool_input["summary"]
                         )
                 else:

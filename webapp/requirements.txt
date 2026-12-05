@@ -1,3 +1,4 @@
 boto3>=1.35.0
 streamlit>=1.50
 pandas>=2.0
+tzdata>=2024.1   # time zone data for Windows (console shows India time)

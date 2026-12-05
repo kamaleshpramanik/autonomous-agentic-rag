@@ -145,3 +145,36 @@ def test_local_mode_runs_agent_and_sees_new_documents(backend, monkeypatch):
         [{"source": "raw-docs/new.md", "chunk_index": 0, "text": "new", "embedding": [1.0, 0.0]}]))
     result = backend.ask("what is the policy?", "local")
     assert result["trace"][0]["sources"][0]["source"] == "raw-docs/new.md"
+
+
+def test_extract_severity_prefers_the_sla_rule():
+    from backend import extract_severity
+
+    result = {"trace": [
+        {"tool": "classify_incident_severity", "result": {"severity": "P2", "rule": "SLA P2: degraded"}},
+        {"tool": "execute_background_workflow", "input": {"severity": "P2"}, "result": {"status": "dispatched_async"}},
+    ]}
+    assert extract_severity(result) == {"severity": "P2", "rule": "SLA P2: degraded"}
+    # Older Lambda versions only report severity on the workflow call.
+    assert extract_severity({"trace": [{"tool": "execute_background_workflow", "input": {"severity": "P1"}}]})[
+        "severity"] == "P1"
+    assert extract_severity({"trace": []}) is None
+
+
+def test_skipped_workflows_are_not_listed():
+    result = {"trace": [
+        {"tool": "execute_background_workflow", "input": {"summary": "a"}, "result": {"status": "dispatched_async"}},
+        {"tool": "execute_background_workflow", "input": {"summary": "b"}, "result": {"status": "skipped_duplicate"}},
+    ]}
+    assert [w["summary"] for w in extract_workflows(result)] == ["a"]
+
+
+def test_display_timezone_defaults_to_india():
+    from datetime import datetime, timezone
+
+    from backend import display_timezone
+
+    tz = display_timezone(None)
+    utc = datetime(2026, 12, 5, 3, 36, 7, tzinfo=timezone.utc)
+    assert utc.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S %Z") == "2026-12-05 09:06:07 IST"
+    assert display_timezone("Not/AZone") is timezone.utc
